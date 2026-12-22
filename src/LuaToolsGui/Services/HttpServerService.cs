@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -21,6 +22,7 @@ public class HttpServerService : IHostedService
     private readonly CacheService _cache;
     private readonly IServiceProvider _services;
     private readonly ILogger<HttpServerService> _log;
+    private readonly string _authToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private HttpListener? _listener;
     private CancellationTokenSource? _appCts;
 
@@ -32,6 +34,8 @@ public class HttpServerService : IHostedService
 
     private static readonly string TempDir = Path.Combine(Path.GetTempPath(), "LuaTools", "downloads");
     private const string ManifestBackendUrl = "http://167.235.229.108/check_apis";
+    internal const string AuthHeaderName = "X-LuaTools-Token";
+    internal string AuthToken => _authToken;
 
     public HttpServerService(LuaInstaller installer, SteamService steam, CacheService cache,
         IServiceProvider services, ILogger<HttpServerService> logger)
@@ -103,13 +107,20 @@ public class HttpServerService : IHostedService
             _log.LogWarning("HttpListener could not start on 127.0.0.1:6767, attempting netsh reservation");
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("netsh", "http add urlacl url=http://127.0.0.1:6767/ user=Everyone")
+                var psi = new System.Diagnostics.ProcessStartInfo("netsh")
                 {
                     Verb = "runas",
                     UseShellExecute = true,
                     CreateNoWindow = true,
                 };
-                System.Diagnostics.Process.Start(psi)?.WaitForExit(3000);
+                psi.ArgumentList.Add("http");
+                psi.ArgumentList.Add("add");
+                psi.ArgumentList.Add("urlacl");
+                psi.ArgumentList.Add("url=http://127.0.0.1:6767/");
+                psi.ArgumentList.Add($"user={Environment.UserDomainName}\\{Environment.UserName}");
+                using var process = System.Diagnostics.Process.Start(psi);
+                if (process is null || !process.WaitForExit(10000) || process.ExitCode != 0)
+                    throw new InvalidOperationException("Failed to reserve the local HTTP URL for the current user");
                 _listener.Start();
             }
             catch (Exception ex)
@@ -151,21 +162,24 @@ public class HttpServerService : IHostedService
         var req = ctx.Request;
         var resp = ctx.Response;
 
-        SetCors(resp);
         resp.ContentType = "application/json; charset=utf-8";
 
         try
         {
+            if (!IsAuthorizedRequest(req.Url?.Host, req.Url?.Port, req.RemoteEndPoint?.Address,
+                    req.Headers["Origin"], req.Headers[AuthHeaderName], _authToken))
+            {
+                resp.StatusCode = 403;
+                await resp.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(JsonErr("Forbidden")));
+                return;
+            }
+
             string? path = req.Url?.AbsolutePath.TrimEnd('/');
             // Log everything except the noisy status poll.
             if (path is not null && !path.StartsWith("/add-status/") && !path.StartsWith("/has/"))
                 PluginLog.Log($"HTTP {req.HttpMethod} {path}");
             (int status, string body) = path switch
             {
-                // Answer CORS preflight FIRST. Otherwise it matches a POST route (the
-                // matchers ignore method) and returns non-2xx, so the browser blocks the
-                // real request (this is why JSON POSTs like /add-source did nothing).
-                _ when req.HttpMethod == "OPTIONS" => (204, ""),
                 var p when MatchGet(p, "/has/{appid}", out var id) => await HandleHas(long.Parse(id)),
                 // Steam-plugin headless add: reflects the app's real DownloadViewModel.
                 var p when MatchPost(p, "/add/{appid}", out var id) => await HandleAdd(long.Parse(id), req),
@@ -601,11 +615,20 @@ public class HttpServerService : IHostedService
 
     // ── Helpers ───────────────────────────────────────────────────────
 
-    private static void SetCors(HttpListenerResponse resp)
+    internal static bool IsAuthorizedRequest(string? host, int? port, IPAddress? remoteAddress,
+        string? origin, string? suppliedToken, string expectedToken)
     {
-        resp.AddHeader("Access-Control-Allow-Origin", "*");
-        resp.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        resp.AddHeader("Access-Control-Allow-Headers", "Content-Type");
+        if (!string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+            port != 6767 ||
+            remoteAddress is null ||
+            !IPAddress.IsLoopback(remoteAddress) ||
+            origin is not null ||
+            suppliedToken is null)
+            return false;
+
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(suppliedToken),
+            Encoding.UTF8.GetBytes(expectedToken));
     }
 
     private static string Json(object obj) => JsonSerializer.Serialize(obj);

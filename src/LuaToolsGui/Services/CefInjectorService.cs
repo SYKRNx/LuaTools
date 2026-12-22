@@ -37,10 +37,11 @@ public class CefInjectorService : IHostedService
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
-    public CefInjectorService(SteamService steam, ILogger<CefInjectorService> logger)
+    public CefInjectorService(SteamService steam, HttpServerService httpServer, ILogger<CefInjectorService> logger)
     {
         _steam = steam;
         _log = logger;
+        _http.DefaultRequestHeaders.TryAddWithoutValidation(HttpServerService.AuthHeaderName, httpServer.AuthToken);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
