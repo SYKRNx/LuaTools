@@ -420,21 +420,6 @@ public class PluginInstallerService(SteamService steam, GithubProxy gh, CefInjec
         finally { try { Directory.Delete(tmp, recursive: true); } catch { /* temp cleanup */ } }
     }
 
-    /// <summary>Silent auto-update: if an update is available for an already-installed plugin, apply it
-    /// (frontend silently; DLL change stops/swaps/restarts Steam). Returns true if an update was applied.
-    /// Fire-and-forget safe: swallows offline/errors. Called from the app's Steam-open update flow.</summary>
-    public async Task<bool> AutoUpdateAsync(CancellationToken ct = default)
-    {
-        try
-        {
-            var st = await GetStatusAsync(force: true, ct);
-            if (!st.UpdateAvailable) return false; // not installed, offline, or already current
-            var (ok, _) = await InstallAsync(progress: null, ct);
-            return ok;
-        }
-        catch { return false; }
-    }
-
     // ── Uninstall ──
     public Task<(bool ok, string? error)> UninstallAsync(CancellationToken ct = default)
     {

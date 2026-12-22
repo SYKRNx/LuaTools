@@ -14,8 +14,17 @@ public class CefInjectorService : IHostedService
     private readonly ILogger<CefInjectorService> _log;
     private CancellationTokenSource? _cts;
     private string _luatoolsJs = "";
-    private string _polyfillJs = "";
-    private readonly HttpClient _http = AppHttp.Create(TimeSpan.FromSeconds(30));
+    private readonly string _polyfillJs = BuildInlinePolyfill();
+
+    // The debug service must never see the backend session token.
+    internal static HttpClientHandler LocalHandler() => new()
+    {
+        AllowAutoRedirect = false, UseProxy = false, UseCookies = false
+    };
+    private readonly HttpMessageInvoker _socketClient = new(LocalHandler());
+    private readonly HttpClient _debug = new(LocalHandler()) { Timeout = TimeSpan.FromSeconds(10),
+        MaxResponseContentBufferSize = 4 * 1024 * 1024 };
+    private readonly HttpClient _http = new(LocalHandler()) { Timeout = TimeSpan.FromSeconds(30) };
 
     // Persistent CDP WebSocket per tab (keyed by tab id), reused across calls so the fast RPC-drain
     // loop doesn't pay a connect handshake every tick. Opened lazily, evicted (and reopened next call)
@@ -54,38 +63,42 @@ public class CefInjectorService : IHostedService
         _log.LogInformation("CEF injector started");
     }
 
-    /// <summary>(Re)reads luatools.js + the polyfill from disk into memory. Called once at startup, and
-    /// again by PluginInstallerService right after install/uninstall. The file-finding paths get checked
-    /// exactly once otherwise, so a plugin installed/updated/removed after launch would silently never take
-    /// effect until the app was restarted (the app is commonly launched by the loader BEFORE anything is
-    /// installed, so this isn't just a theoretical edge case). _luatoolsJs/_polyfillJs are plain strings.
-    /// Reassignment is atomic, so this is safe to call while InjectionLoop is concurrently reading them; the
-    /// next poll cycle (~1s) just picks up the new content, no page reload needed.</summary>
+    // Only accept the reviewed frontend. Hash the exact bytes that will be used.
     public async Task ReloadPluginFilesAsync()
     {
-        var ct = _cts?.Token ?? CancellationToken.None;
+        _luatoolsJs = "";
+        try
+        {
+            var path = FindLuaToolsJs();
+            if (path is null) return;
+            var data = await Task.Run(() => PluginSecurity.ReadLimited(path, 8 * 1024 * 1024));
+            if (PluginSecurity.IsKnownFrontend(data))
+                _luatoolsJs = Encoding.UTF8.GetString(data);
+            else
+                _log.LogWarning("Unrecognized LuaTools frontend skipped");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning("Could not read LuaTools frontend");
+        }
+    }
 
-        var jsPath = FindLuaToolsJs();
-        if (jsPath is not null && File.Exists(jsPath))
-        {
-            _luatoolsJs = await File.ReadAllTextAsync(jsPath, ct);
-            _log.LogInformation("Loaded luatools.js ({Length} bytes)", _luatoolsJs.Length);
-        }
-        else
-        {
-            _luatoolsJs = "";
-            _log.LogWarning("luatools.js not found");
-        }
+    internal static bool AcceptTarget(CefTabInfo tab)
+    {
+        if (tab.Type is not (null or "page") || tab.Url is not string url
+            || url.Contains('\\') || url.Any(char.IsControl)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || uri.Scheme != "https" || uri.Port != 443 || uri.UserInfo.Length != 0
+            || !uri.Host.Equals("store.steampowered.com", StringComparison.OrdinalIgnoreCase)
+            || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || url[8..].Split('/', '?', '#')[0].ToLowerInvariant() is not
+                ("store.steampowered.com" or "store.steampowered.com:443")
+            || tab.Id is not { Length: > 0 and <= 128 } id
+            || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            return false;
 
-        var polyfillPath = FindPolyfillJs();
-        if (polyfillPath is not null && File.Exists(polyfillPath))
-        {
-            _polyfillJs = await File.ReadAllTextAsync(polyfillPath, ct);
-        }
-        else
-        {
-            _polyfillJs = BuildInlinePolyfill();
-        }
+        return tab.WebSocketDebuggerUrl == $"ws://127.0.0.1:8080/devtools/page/{id}"
+            || tab.WebSocketDebuggerUrl == $"ws://localhost:8080/devtools/page/{id}";
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -120,7 +133,7 @@ public class CefInjectorService : IHostedService
                     // That's fine now. The polyfill (BuildInlinePolyfill) only takes over "luatools" calls and
                     // passes everything else through to Millennium's real window.Millennium if one exists, so
                     // the two no longer need to be mutually exclusive.
-                    var tabsJson = await _http.GetStringAsync(CefDebugUrl, ct);
+                    var tabsJson = await _debug.GetStringAsync(CefDebugUrl, ct);
                     if (!string.IsNullOrWhiteSpace(tabsJson))
                     {
                         var tabs = JsonSerializer.Deserialize<List<CefTabInfo>>(tabsJson, JsonOpts) ?? new();
@@ -142,9 +155,7 @@ public class CefInjectorService : IHostedService
                             // to the home page, which has no "/app/" in its URL, so the old "/app/"-only filter
                             // meant the icon/popup never appeared there. luatools.js itself gates the per-game
                             // "Add via LuaTools" button to /app/ pages internally, so injecting store-wide is safe.
-                            if (tab.Url?.Contains("store.steampowered.com", StringComparison.OrdinalIgnoreCase) == true
-                                && !string.IsNullOrEmpty(tab.WebSocketDebuggerUrl)
-                                && !string.IsNullOrEmpty(tab.Id))
+                            if (_luatoolsJs.Length > 0 && AcceptTarget(tab))
                             {
                                 seen.Add(tab.Id!);
                                 // EvaluateReturnAsync's value.GetString() throws (silently, falling through to
@@ -290,7 +301,15 @@ public class CefInjectorService : IHostedService
         }
 
         var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri(wsUrl), ct);
+        // Use the same local-only redirect policy for the WebSocket handshake.
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            await ws.ConnectAsync(new Uri(wsUrl.Replace("ws://localhost:", "ws://127.0.0.1:")),
+                _socketClient, timeout.Token);
+        }
+        catch { ws.Dispose(); throw; }
         _sockets[tabId] = ws;
         return ws;
     }
@@ -312,6 +331,9 @@ public class CefInjectorService : IHostedService
         {
             var ws = await GetSocketAsync(tabId, wsUrl, ct);
             int id = ++_cdpId;
+            // CDP can reuse a tab ID after navigation. Check the live document on every call.
+            expression = "if (window === window.top && window.location.origin === 'https://store.steampowered.com') {\n"
+                + expression + "\n} else { '' }";
             var cmd = new { id, method = "Runtime.evaluate", @params = new { expression, returnByValue = true } };
             var json = JsonSerializer.Serialize(cmd);
             await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)), WebSocketMessageType.Text, true, ct);
@@ -386,18 +408,6 @@ public class CefInjectorService : IHostedService
         return null;
     }
 
-    private string? FindPolyfillJs()
-    {
-        string[] candidates =
-        {
-            Path.Combine(AppContext.BaseDirectory, "public", "millennium-polyfill.js"),
-            Path.Combine(AppContext.BaseDirectory, "millennium-polyfill.js"),
-        };
-        foreach (var path in candidates)
-            if (File.Exists(path)) return path;
-        return null;
-    }
-
     /// <summary>Real Millennium (if present on this page) already defines window.Millennium.callServerMethod
     /// as one shared object used by every Millennium plugin, routed server-side by the pluginName argument.
     /// It is NOT per-plugin namespaced. Blindly overwriting it (the old behavior) broke every other
@@ -407,7 +417,7 @@ public class CefInjectorService : IHostedService
     /// _pending/_readyResponses are attached directly onto whichever object ends up as window.Millennium
     /// (fake or real) under their original names. ProcessSingleTab's polling reads/writes those regardless
     /// of which case this is.</summary>
-    private string BuildInlinePolyfill()
+    private static string BuildInlinePolyfill()
     {
         return @"
 (function(){
@@ -442,6 +452,7 @@ if(real&&typeof real.callServerMethod==='function'){
 
 internal class CefTabInfo
 {
+    public string? Type { get; set; }
     [System.Text.Json.Serialization.JsonPropertyName("title")]
     public string? Title { get; set; }
     [System.Text.Json.Serialization.JsonPropertyName("url")]

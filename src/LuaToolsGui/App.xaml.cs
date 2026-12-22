@@ -35,8 +35,6 @@ public partial class App : Application
                 services.AddSingleton<Services.AppInfo.LaunchOptionsService>();
                 services.AddSingleton<LuaInstaller>();
                 services.AddSingleton<SteamLibraryService>();
-                services.AddSingleton<DonateKeysService>();
-                services.AddSingleton<AnalyticsService>();
                 services.AddSingleton<GithubProxy>();
                 services.AddSingleton<HardwareAppIdService>();
                 services.AddSingleton<SteamlessService>();
@@ -170,54 +168,20 @@ public partial class App : Application
     /// /check-updates HTTP handler) can run the exact same update flow instead of a divergent one.</summary>
     internal static Func<Task>? RunUpdateFlow;
 
-    /// <summary>The Steam-open update flow (fully silent): update the APP first, unconditionally, before
-    /// ever touching the plugin. Then, once the running app is guaranteed current, check/apply a plugin
-    /// update against it. Called on a loader (--tray-locked) launch and on the Steam-open re-check poke;
-    /// safe to call repeatedly.
-    /// <para>
-    /// App-before-plugin is load-bearing, not just tidy ordering: the app and plugin are NOT independently
-    /// safe to update out of order whenever a plugin release changes something the app's own compiled code
-    /// depends on (e.g. <see cref="Services.CefInjectorService"/>'s CDP port is a compile-time constant.
-    /// An old app build talking to a freshly-updated plugin that moved the port simply can't connect, and
-    /// won't self-heal until the app itself happens to update, which is not guaranteed to land in the same
-    /// pass: the app and plugin ship from separate repos on separate cadences, so one can succeed while the
-    /// other fails/lags). Restarting into the latest app FIRST, before it goes anywhere near a plugin
-    /// update, means whatever the plugin changes is always applied by a process that already understands
-    /// it.
-    /// </para></summary>
+    // Personal portable builds must never silently replace a pinned plugin.
+    // Keep manual installation available in the Plugin view.
     private async Task RunUpdateFlowAsync()
     {
-        if (!_updateFlowGate.Wait(0)) return; // another run already in progress
+        if (!_updateFlowGate.Wait(0)) return;
         try
         {
-            // 1) Stage + immediately apply any app update, before touching the plugin at all.
-            //    ApplyAndRestart() terminates this process; the relaunched instance (launched with
-            //    --tray-locked) re-enters this same flow via OnStartup once it's already current, so this
-            //    run's job ends here. There is nothing safe left for THIS process to do.
-            try { await Updates.CheckAndStageAsync(); } catch { /* offline / not installed */ }
-            if (Updates.HasStagedUpdate)
-            {
-                Dispatcher.Invoke(() => Updates.ApplyAndRestart(new[] { "--minimized", "--tray-locked" }));
-                return;
-            }
-
-            // 2) No app update pending: safe to check/apply a plugin update against this (already-current) app.
-            try
-            {
-                var installer = _host.Services.GetRequiredService<PluginInstallerService>();
-                var st = await installer.GetStatusAsync(force: true);
-                if (st.UpdateAvailable)
-                {
-                    if (!st.DllMatches)
-                    {
-                        var t = _host.Services.GetRequiredService<ToastService>();
-                        Dispatcher.Invoke(() => t.Show("LuaTools", "Updating plugin. Steam will restart."));
-                    }
-                    await installer.InstallAsync(progress: null);
-                }
-            }
-            catch { /* offline / install error. Retry next Steam-open */ }
+            var installer = _host.Services.GetRequiredService<PluginInstallerService>();
+            var status = await installer.GetStatusAsync(force: true);
+            if (status.UpdateAvailable)
+                Dispatcher.Invoke(() => _host.Services.GetRequiredService<ToastService>().Show(
+                    "LuaTools", "Versi plugin baru tersedia. Periksa kecocokannya dengan LuaTools Personal sebelum memperbarui."));
         }
+        catch { /* offline */ }
         finally { _updateFlowGate.Release(); }
     }
 
@@ -339,8 +303,6 @@ public partial class App : Application
                 LuaToolsGui.Resources.Strings.Lang_Changed_Restart,
                 () => settingsVm.RequestRestart?.Invoke()));
 
-        // App updates now apply silently via RunUpdateFlowAsync (restart-on-Steam-open, unconditionally
-        // and before any plugin update), so no "Restart" prompt toast.
         var download = _host.Services.GetRequiredService<DownloadViewModel>();
 
         var manage = _host.Services.GetRequiredService<ManageViewModel>();
@@ -473,18 +435,9 @@ public partial class App : Application
         if (url is not null)
             HandleProtocolUrl(url);
 
-        // Background, non-blocking Steam-open update flow (app + plugin), but ONLY in the loader context
-        // (--tray-locked). A manual / protocol / silent-install launch skips it, so the app never
-        // auto-updates or restarts mid-manual-use. It only happens when Steam launches us. (Velopack only
-        // updates to a STRICTLY HIGHER version, so every release must bump --packVersion.)
+        // Loader launch: check for updates without installing them.
         if (Program.SessionTrayLock)
             _ = RunUpdateFlowAsync();
-
-        // Background, non-blocking key donation (runs only when the setting is on; silent + deduped).
-        _ = _host.Services.GetRequiredService<DonateKeysService>().SendPendingKeysIfEnabledAsync();
-
-        // Anonymous app-launch ping (Umami). Fire-and-forget; never blocks.
-        _ = _host.Services.GetRequiredService<AnalyticsService>().TrackAppLaunchAsync();
 
         // Warm the hardware-appid blacklist (refreshes from GitHub if the cache is stale). Fire-and-forget.
         _ = _host.Services.GetRequiredService<HardwareAppIdService>().EnsureFreshAsync();

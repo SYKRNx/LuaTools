@@ -22,6 +22,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         InitializeTrayIcon();
         Closing += OnWindowClosing;
+        MonitorPlugins((SteamService)services.GetService(typeof(SteamService))!);
 
         Loaded += async (_, _) =>
         {
@@ -34,6 +35,40 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             try { await viewModel.InitializeAsync(); }
             catch { /* auth restore failed (e.g. offline). UI still loads as guest */ }
         };
+    }
+
+    private void MonitorPlugins(SteamService steam)
+    {
+        var plugin = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "LuaToolsGui", "plugin");
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        bool busy = false, closed = false;
+        async void Check(object? sender, EventArgs args)
+        {
+            if (busy || closed) return;
+            busy = true;
+            try
+            {
+                string message;
+                try
+                {
+                    message = await Task.Run(() => PluginSecurity.Inspect(steam.EffectivePath, plugin,
+                        string.Equals(_settings.SelectedMode, "Bst", StringComparison.OrdinalIgnoreCase)));
+                }
+                catch { message = "Pemeriksaan keamanan plugin gagal. Periksa folder Steam."; }
+                if (closed || SecurityWarning.Text == message) return;
+                SecurityWarning.Text = message;
+                SecurityBanner.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                if (message.Length > 0 && !IsVisible)
+                    _trayIcon?.ShowBalloonTip(8000, "Keamanan LuaTools", message, System.Windows.Forms.ToolTipIcon.Warning);
+            }
+            finally { busy = false; }
+        }
+        timer.Tick += Check;
+        Closed += (_, _) => { closed = true; timer.Stop(); };
+        IsVisibleChanged += (_, _) => { if (IsVisible) Check(null, EventArgs.Empty); };
+        timer.Start();
+        Check(null, EventArgs.Empty);
     }
 
     // ── System tray ─────────────────────────────────────────────────

@@ -531,17 +531,8 @@ public class HttpServerService : IHostedService
     {
         try
         {
-            // Frontend "Check for updates" → run the exact same update flow as Steam-open (app + plugin,
-            // with the sync app-restart), so the button can't leave the backend out of sync with a freshly
-            // updated plugin. Fire-and-forget: the flow may restart Steam and/or the app, so don't block the
-            // HTTP response on it. Fall back to the plain checks if the app flow isn't wired yet.
-            if (App.RunUpdateFlow is { } flow)
-                _ = flow();
-            else
-            {
-                _ = _services.GetRequiredService<UpdateService>().CheckAndStageAsync();
-                _ = _services.GetRequiredService<PluginInstallerService>().AutoUpdateAsync();
-            }
+            // Notification only. Never install a DLL from a frontend request.
+            if (App.RunUpdateFlow is { } flow) _ = flow();
             return Task.FromResult((200, Json(new { success = true })));
         }
         catch (Exception ex)

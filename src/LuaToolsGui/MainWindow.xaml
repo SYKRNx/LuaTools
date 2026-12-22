@@ -27,11 +27,16 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="LuaTools • Pemeriksaan Lua aktif">
+        <StackPanel Grid.Row="0">
+        <ui:TitleBar Title="LuaTools • Pemeriksaan Lua aktif">
             <ui:TitleBar.Icon>
                 <ui:ImageIcon Source="pack://application:,,,/icon.ico" />
             </ui:TitleBar.Icon>
         </ui:TitleBar>
+        <Border x:Name="SecurityBanner" Background="#862D12" Visibility="Collapsed" Padding="16,8">
+            <TextBlock x:Name="SecurityWarning" Foreground="White" TextWrapping="Wrap" />
+        </Border>
+        </StackPanel>
 
         <Grid Grid.Row="1">
             <!-- App content (nav rail + toasts). Blurred while the first-run welcome overlay is open. -->
