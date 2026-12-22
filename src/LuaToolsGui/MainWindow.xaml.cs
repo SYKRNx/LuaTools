@@ -26,6 +26,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Loaded += async (_, _) =>
         {
             RootNavigation.Navigate(typeof(HomeView));
+            var steam = (SteamService)services.GetService(typeof(SteamService))!;
+            var report = await Task.Run(() => LuaGuard.CheckFolder(steam.StPlugInDir));
+            if (report is not null && IsVisible)
+                System.Windows.MessageBox.Show(this, report, "Pemeriksaan Lua",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
             try { await viewModel.InitializeAsync(); }
             catch { /* auth restore failed (e.g. offline). UI still loads as guest */ }
         };

@@ -916,17 +916,14 @@ public partial class DownloadViewModel : ObservableObject
         try
         {
             // bare .lua → parse as-is. Same byte sniff the install path uses.
-            if (!ManifestJobFactory.IsZip(zipPath)) return LuaFileParser.Parse(zipPath, appId);
+            if (!ManifestJobFactory.IsZip(zipPath)) return LuaFileParser.ParseText(LuaGuard.Read(zipPath), appId);
 
             using var archive = System.IO.Compression.ZipFile.OpenRead(zipPath);
             var luaEntry = archive.Entries.FirstOrDefault(e =>
                 e.Name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase));
             if (luaEntry is null) return null;
 
-            string tmp = Path.Combine(Path.GetTempPath(), $"luatools_diff_{appId}_{Guid.NewGuid():N}.lua");
-            luaEntry.ExtractToFile(tmp, overwrite: true);
-            try { return LuaFileParser.Parse(tmp, appId); }
-            finally { try { File.Delete(tmp); } catch { /* temp cleanup best-effort */ } }
+            return LuaFileParser.ParseText(LuaGuard.Read(luaEntry), appId);
         }
         catch { return null; }
     }

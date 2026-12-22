@@ -591,9 +591,9 @@ public partial class BuildsViewModel : PagedListViewModel<LuaTileViewModel>
     {
         if (ActiveGame is not { } game || SelectedVariant?.Variant is not { } variant) return;
 
-        if (!_vault.Apply(game.AppId, variant))
+        if (!_vault.Apply(game.AppId, variant, out var blocked))
         {
-            _toast.Show(Resources.Strings.Builds_Title, Resources.Strings.Builds_Apply_Failed, error: true);
+            _toast.Show(Resources.Strings.Builds_Title, blocked ?? Resources.Strings.Builds_Apply_Failed, error: true);
             return;
         }
 
@@ -674,9 +674,9 @@ public partial class BuildsViewModel : PagedListViewModel<LuaTileViewModel>
         if (ActiveGame is not { } game) return;
 
         RememberEditBase(game.AppId);
-        if (!_vault.WriteLive(game.AppId, EditorText))
+        if (!_vault.WriteLive(game.AppId, EditorText, out var blocked))
         {
-            _toast.Show(Resources.Strings.Builds_Title, Resources.Strings.Builds_Save_Failed, error: true);
+            _toast.Show(Resources.Strings.Builds_Title, blocked ?? Resources.Strings.Builds_Save_Failed, error: true);
             return;
         }
 
@@ -1291,6 +1291,7 @@ public partial class BuildsViewModel : PagedListViewModel<LuaTileViewModel>
         // the variants and reselects, which would fire its own spinner-showing reload before we got to
         // guard it. Only the redundant depot reloads are held off; one quiet pass runs at the end.
         bool ok;
+        string? blocked = null;
         string? newHash = null;
         _suppressDepotReload = true;
         try
@@ -1298,7 +1299,7 @@ public partial class BuildsViewModel : PagedListViewModel<LuaTileViewModel>
             if (editingLive || target is null)
             {
                 RememberEditBase(game.AppId);
-                ok = _vault.WriteLive(game.AppId, after);
+                ok = _vault.WriteLive(game.AppId, after, out blocked);
             }
             else
             {
@@ -1312,7 +1313,7 @@ public partial class BuildsViewModel : PagedListViewModel<LuaTileViewModel>
 
         if (!ok)
         {
-            _toast.Show(Resources.Strings.Builds_Title, Resources.Strings.Builds_Save_Failed, error: true);
+            _toast.Show(Resources.Strings.Builds_Title, blocked ?? Resources.Strings.Builds_Save_Failed, error: true);
             return;
         }
 

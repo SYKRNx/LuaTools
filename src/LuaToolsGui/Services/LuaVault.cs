@@ -427,14 +427,18 @@ public class LuaVault
     /// <see cref="LuaInstaller"/>, whose "Auto Update Apps" transform comments out setManifestid lines.
     /// Running that here would un-pin the very build the user just chose.
     /// </summary>
-    public bool Apply(long appId, LuaVariant variant)
+    public bool Apply(long appId, LuaVariant variant) => Apply(appId, variant, out _);
+
+    public bool Apply(long appId, LuaVariant variant, out string? blocked)
     {
+        blocked = null;
         string? live = LivePath(appId);
         string source = VariantPath(appId, variant.Hash);
         if (live is null || !File.Exists(source)) return false;
 
         try
         {
+            string checkedText = LuaGuard.Read(source);
             // Capture the outgoing lua FIRST. Switching builds overwrites the live file, and if what was
             // sitting there was an unsaved working copy this is its only chance to be kept. "the Builds
             // page probably refreshed and synced already" is not a guarantee to hang a destructive
@@ -442,28 +446,33 @@ public class LuaVault
             SyncDefaultFromLiveCore(appId);
 
             Directory.CreateDirectory(Path.GetDirectoryName(live)!);
-            File.Copy(source, live, overwrite: true);
+            LuaGuard.Publish(live, checkedText);
             StampNow(live);
             SetEditBase(appId, null); // live matches a stored variant again, no pending edit
             VaultChanged?.Invoke(appId);
             return true;
         }
+        catch (InvalidDataException ex) { blocked = ex.Message; return false; }
         catch { return false; }
     }
 
     /// <summary>Write text to Steam's live lua (the editor's Save). Does not touch the vault.</summary>
-    public bool WriteLive(long appId, string text)
+    public bool WriteLive(long appId, string text) => WriteLive(appId, text, out _);
+
+    public bool WriteLive(long appId, string text, out string? blocked)
     {
+        blocked = null;
         string? live = LivePath(appId);
         if (live is null) return false;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(live)!);
-            File.WriteAllText(live, text);
+            LuaGuard.Publish(live, text);
             StampNow(live);
             VaultChanged?.Invoke(appId);
             return true;
         }
+        catch (InvalidDataException ex) { blocked = ex.Message; return false; }
         catch { return false; }
     }
 

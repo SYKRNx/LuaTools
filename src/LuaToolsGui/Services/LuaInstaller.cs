@@ -112,17 +112,10 @@ public partial class LuaInstaller(SteamService steam, SettingsService settings, 
     /// Write a lua to <paramref name="dest"/>. Comments out manifest pins when AutoUpdate is on, UNLESS
     /// <paramref name="forceLocked"/> is set (Denuvo fixes must stay version-pinned → keep setManifestid).
     /// </summary>
-    private void WriteLua(string sourceLuaPath, string dest, bool forceLocked = false)
+    private void WriteLua(string checkedText, string dest, bool forceLocked = false)
     {
-        if (AutoUpdate && !forceLocked)
-        {
-            string lua = File.ReadAllText(sourceLuaPath);
-            File.WriteAllText(dest, CommentOutManifestPins(lua));
-        }
-        else
-        {
-            File.Copy(sourceLuaPath, dest, overwrite: true);
-        }
+        string output = AutoUpdate && !forceLocked ? CommentOutManifestPins(checkedText) : checkedText;
+        LuaGuard.Publish(dest, output);
         StampNow(dest);
     }
 
@@ -149,7 +142,7 @@ public partial class LuaInstaller(SteamService steam, SettingsService settings, 
             string dest = Path.Combine(dir, $"{appId}.lua");
             string? buildId = BuildIdFromFileName(luaPath);
 
-            WriteLua(luaPath, dest, KeepPinsFor(buildId, forceLocked));
+            WriteLua(LuaGuard.Read(luaPath), dest, KeepPinsFor(buildId, forceLocked));
             CaptureInstalled(appId, dest, buildId, source); // exactly what Steam now reads → the active build
             RecordLoaded(appId);
             return new InstallResult(LuaInstalled: true, ManifestCount: 0, Failed: [], Error: null);
@@ -282,6 +275,20 @@ public partial class LuaInstaller(SteamService steam, SettingsService settings, 
 
         using (archive)
         {
+            // Reject ambiguous archives and inspect the entire Lua payload before any output.
+            string? checkedText = null;
+            try
+            {
+                foreach (var item in archive.Entries)
+                {
+                    if (!item.Name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (checkedText is not null)
+                        return InstallResult.Fail("Lua diblokir. ZIP berisi lebih dari satu file Lua.");
+                    checkedText = LuaGuard.Read(item);
+                }
+            }
+            catch (Exception ex) { return InstallResult.Fail(ex.Message); }
+
             try { Directory.CreateDirectory(plugDir); } catch { /* reported per-file below */ }
             try { Directory.CreateDirectory(depotDir); } catch { }
 
@@ -312,21 +319,11 @@ public partial class LuaInstaller(SteamService steam, SettingsService settings, 
                 {
                     if (isLua)
                     {
-                        // Extract to a temp file, then write the (possibly manifest-stripped) lua.
-                        string tmp = Path.Combine(Path.GetTempPath(), $"luatools_{Guid.NewGuid():N}.lua");
-                        try
-                        {
-                            entry.ExtractToFile(tmp, overwrite: true);
-                            // The ENTRY name is what carries the build id ("386940_18234567.lua"); `dest`
-                            // has already been flattened to <appid>.lua above, so it can't be read from there.
-                            string? buildId = BuildIdFromFileName(name);
-
-                            WriteLua(tmp, dest, KeepPinsFor(buildId, forceLocked));
-                            CaptureInstalled(appId, dest, buildId, source);
-                            luaInstalled = true;
-                            RecordLoaded(appId);
-                        }
-                        finally { try { File.Delete(tmp); } catch { /* best effort */ } }
+                        string? buildId = BuildIdFromFileName(name);
+                        WriteLua(checkedText!, dest, KeepPinsFor(buildId, forceLocked));
+                        CaptureInstalled(appId, dest, buildId, source);
+                        luaInstalled = true;
+                        RecordLoaded(appId);
                     }
                     else
                     {
@@ -335,6 +332,7 @@ public partial class LuaInstaller(SteamService steam, SettingsService settings, 
                         manifestCount++;
                     }
                 }
+                catch (InvalidDataException ex) { return InstallResult.Fail(ex.Message); }
                 catch
                 {
                     failed.Add(name); // e.g. file locked because Steam is running

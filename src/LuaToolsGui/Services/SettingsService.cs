@@ -68,6 +68,7 @@ public class SettingsService
     private AppSettings _settings = new();
 
     public SettingsService() => Load();
+    internal SettingsService(AppSettings initial) => _settings = initial;
 
     /// <summary>User-chosen Steam folder. Null = auto-detect from registry. Persisted only when set.</summary>
     public string? SteamPathOverride

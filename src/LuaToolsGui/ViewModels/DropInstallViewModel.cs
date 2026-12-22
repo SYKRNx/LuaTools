@@ -143,7 +143,9 @@ public partial class DropInstallViewModel : ObservableObject
         if (existing is null) return false; // fresh install, no confirm
 
         var oldLua = LuaFileParser.Parse(existing, appId);
-        var newLua = isZip ? ExtractLuaFromZip(path, appId) : LuaFileParser.Parse(path, appId);
+        LuaContents? newLua;
+        try { newLua = isZip ? ExtractLuaFromZip(path, appId) : LuaFileParser.ParseText(LuaGuard.Read(path), appId); }
+        catch { return false; } // The installer repeats the check and reports the reason.
         if (newLua is null) return false; // can't diff. Just install (caller proceeds)
 
         var diff = LuaFileParser.Diff(oldLua, newLua);
@@ -316,10 +318,7 @@ public partial class DropInstallViewModel : ObservableObject
                 e.Name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase));
             if (luaEntry is null) return null;
 
-            string tmp = Path.Combine(Path.GetTempPath(), $"luatools_drop_{appId}_{Guid.NewGuid():N}.lua");
-            luaEntry.ExtractToFile(tmp, overwrite: true);
-            try { return LuaFileParser.Parse(tmp, appId); }
-            finally { try { File.Delete(tmp); } catch { /* best-effort */ } }
+            return LuaFileParser.ParseText(LuaGuard.Read(luaEntry), appId);
         }
         catch { return null; }
     }

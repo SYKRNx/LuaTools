@@ -59,10 +59,9 @@ public class CacheData
 /// </summary>
 public class CacheService
 {
-    private static readonly string Dir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LuaToolsGui");
-    private static readonly string FilePath = Path.Combine(Dir, "cache.json");
-    private static readonly string TmpPath = FilePath + ".tmp";
+    private readonly string Dir;
+    private string FilePath => Path.Combine(Dir, "cache.json");
+    private string TmpPath => FilePath + ".tmp";
 
     /// <summary>
     /// Serializes every read-modify-write of the cache.
@@ -79,7 +78,14 @@ public class CacheService
 
     private CacheData _cache = new();
 
-    public CacheService() => Load();
+    public CacheService() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LuaToolsGui")) { }
+
+    internal CacheService(string dir)
+    {
+        Dir = dir;
+        Load();
+    }
 
     /// <summary>OpenSteamTools: the release tag last installed (for the up-to-date check).</summary>
     public string? OpenSteamToolsInstalledVersion
