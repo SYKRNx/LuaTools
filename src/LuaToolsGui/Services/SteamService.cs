@@ -114,8 +114,8 @@ public class SteamService(SettingsService settings)
         {
             var plugin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "LuaToolsGui", "plugin");
-            return PluginSecurity.Review(root, plugin, string.Equals(settings.SelectedMode,
-                "Bst", StringComparison.OrdinalIgnoreCase), PluginSecurity.RegisteredHandler());
+            return LocalProtection.WithLock(root, PluginSecurity.Review(root, plugin, string.Equals(settings.SelectedMode,
+                "Bst", StringComparison.OrdinalIgnoreCase), PluginSecurity.RegisteredHandler()));
         }
         catch { return new("Pemeriksaan keamanan tidak selesai.", ""); }
     }

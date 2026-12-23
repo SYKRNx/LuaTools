@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using LuaToolsGui.Services.Downloads;
 using LuaToolsGui.Services;
@@ -25,6 +25,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         InitializeTrayIcon();
         Closing += OnWindowClosing;
         MonitorSteam(services);
+        _downloads = services.GetRequiredService<DownloadQueue>();
         MonitorPlugins(services.GetRequiredService<SteamService>());
 
         Loaded += async (_, _) =>
@@ -65,19 +66,123 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Check(null, EventArgs.Empty);
     }
 
+    private bool _editing;
+    private bool _relockAttempted;
+    private bool _locked;
+    private bool _lockBusy;
+    private int _generation;
+    private System.IO.FileStream? _profileHandle;
+    private Action? _refresh;
+    private SteamService? _steam;
+    private DownloadQueue? _downloads;
+
+    private void RenderLock(LocalProtection.Mode? mode, bool steamOpen)
+    {
+        _locked = mode == LocalProtection.Mode.Locked;
+        LockLabel.Text = mode switch
+        {
+            LocalProtection.Mode.Locked => "Lua dan konfigurasi terkunci" + (steamOpen ? " • Keluar dari Steam untuk mengubah" : ""),
+            LocalProtection.Mode.Open => "Kunci terbuka • Selesaikan perubahan sebelum membuka Steam",
+            LocalProtection.Mode.Partial => "Kunci belum lengkap • Periksa sebelum membuka Steam",
+            _ => "Status kunci tidak tersedia • Periksa folder Steam"
+        };
+        LockToggle.Content = _locked ? "Buka kunci" : "Periksa & kunci";
+        LockToggle.IsEnabled = !_lockBusy && mode != null && (!_locked || !steamOpen);
+        if (!_locked) ReleaseProfile();
+    }
+
+    private void ReleaseProfile()
+    {
+        _profileHandle?.Dispose();
+        _profileHandle = null;
+    }
+
+    private void ToggleLock(object sender, RoutedEventArgs args)
+    {
+        if (_lockBusy || !LocalProtection.Applies(_steam?.EffectivePath)) return;
+        if (_downloads?.Items.Any(x => x.IsRunning) == true)
+        {
+            MessageBox.Show("Tunggu unduhan selesai sebelum mengubah kunci.", "Personal Guard");
+            return;
+        }
+        bool next = !_locked;
+        if (!next && MessageBox.Show("Buka izin tulis Lua dan konfigurasi untuk sementara? Biarkan Steam tertutup. Setelah selesai menambah atau memperbarui game, pilih Periksa & kunci.",
+            "Personal Guard", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        ChangeLock(next);
+    }
+
+    private bool ChangeLock(bool next)
+    {
+        _lockBusy = true;
+        LockToggle.IsEnabled = false;
+        _generation++;
+        try
+        {
+            ReleaseProfile();
+            LocalProtection.Set(LocalProtection.Home, next, SteamService.IsSteamRunning);
+            _editing = !next;
+            _relockAttempted = false;
+            return true;
+        }
+        catch (Exception e)
+        {
+            MessageBox.Show("Kunci tidak dapat diubah. Jangan buka Steam sebelum diperiksa.\n" + e.Message,
+                "Personal Guard", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        finally
+        {
+            _lockBusy = false;
+            try { RenderLock(LocalProtection.Status(LocalProtection.Home), SteamService.IsSteamRunning()); }
+            catch { RenderLock(null, true); }
+            _refresh?.Invoke();
+        }
+    }
+
     private void MonitorPlugins(SteamService steam)
     {
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        bool busy = false, closed = false;
+        _steam = steam;
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        bool busy = false, closed = false, pending = false;
         async void Check(object? sender, EventArgs args)
         {
-            if (busy || closed) return;
+            if (closed) return;
+            if (busy || _lockBusy) { pending = true; return; }
             busy = true;
             try
             {
+                bool running = true;
+                try { running = SteamService.IsSteamRunning(); } catch { }
+                if (_editing && running && !_relockAttempted)
+                {
+                    _relockAttempted = true;
+                    ChangeLock(true);
+                }
+                int version = _generation;
+                bool local = LocalProtection.Applies(steam.EffectivePath);
+                LockBar.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
+                LocalProtection.Mode? mode = null;
+                if (local)
+                {
+                    try { mode = await Task.Run(() => LocalProtection.Status(LocalProtection.Home)); }
+                    catch { }
+                    if (closed || version != _generation) return;
+                    RenderLock(mode, running);
+                    if (_locked && _profileHandle == null)
+                    {
+                        try { _profileHandle = System.IO.File.OpenRead(System.IO.Path.Combine(LocalProtection.Home, LocalProtection.Config)); }
+                        catch { }
+                    }
+                }
+                else ReleaseProfile();
                 var result = await Task.Run(steam.InspectSecurity);
-                if (closed) return;
+                if (closed || version != _generation) return;
                 string message = result.Summary;
+                if (local && _locked && _profileHandle != null && !result.Blocked &&
+                    !LocalProtection.MatchesReviewedConfig(_profileHandle))
+                    message = "Isi opensteamtool.toml berubah dari salinan yang diperiksa. " + message;
+                if (local && _locked && _profileHandle == null)
+                    message = "Kunci tambahan untuk konfigurasi tidak tersedia. " + message;
                 if (SecurityWarning.Text == message) return;
                 SecurityWarning.Text = message;
                 SecurityBanner.Background = new System.Windows.Media.SolidColorBrush(
@@ -87,14 +192,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 if (message.Length > 0 && !IsVisible)
                     _trayIcon?.ShowBalloonTip(8000, "LuaTools Personal Guard", message, System.Windows.Forms.ToolTipIcon.Warning);
             }
-            finally { busy = false; }
+            catch (Exception)
+            {
+                RenderLock(null, true);
+                SecurityWarning.Text = "Pemeriksaan gagal. Periksa folder Steam.";
+                SecurityBanner.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                busy = false;
+                if (pending && !closed) { pending = false; _ = Dispatcher.InvokeAsync(() => Check(null, EventArgs.Empty)); }
+            }
         }
+        _refresh = () => Check(null, EventArgs.Empty);
         timer.Tick += Check;
-        Closed += (_, _) => { closed = true; timer.Stop(); };
+        Closed += (_, _) => { closed = true; timer.Stop(); ReleaseProfile(); };
         IsVisibleChanged += (_, _) => { if (IsVisible) Check(null, EventArgs.Empty); };
         timer.Start();
         Check(null, EventArgs.Empty);
     }
+
 
     // ── System tray ─────────────────────────────────────────────────
     private void InitializeTrayIcon()
@@ -129,6 +246,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (_trayIcon is not null) _trayIcon.Visible = true;
             return;
         }
+        if (_editing && !ChangeLock(true))
+        {
+            if (MessageBox.Show("Kunci masih terbuka. Tetap keluar dari LuaTools? Jangan jalankan Steam sebelum masalah diperbaiki.",
+                "Personal Guard", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                _reallyExiting = false;
+                RestoreFromTray();
+                return;
+            }
+        }
+        ReleaseProfile();
         _trayIcon?.Dispose();
 
         // ShutdownMode is OnExplicitShutdown (a silent/--minimized launch never shows a window, so

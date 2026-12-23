@@ -71,6 +71,17 @@ internal static class PluginSecurity
         return values.Contains("[donate]") && values.Contains("[update]") && values.SetEquals(sections);
     }
 
+    // Specific message for common forms. PersonalProfile rejects *all* other
+    // keys and tables, including escaped or inline variants of injection.
+    internal static string ConfigurationRisk(string text)
+    {
+        if (PersonalProfile(text)) return "";
+        if (text.Split('\n').Any(line => !line.TrimStart().StartsWith('#') &&
+            line.Split('#')[0].Contains("inject", StringComparison.OrdinalIgnoreCase)))
+            return "Peringatan DLL tambahan. Periksa bagian inject di opensteamtool.toml. Jika Steam sedang berjalan, segera keluar.";
+        return "Pengaturan BetterSteamTools berbeda. Periksa DLL tambahan, donasi, pembaruan otomatis dan jalur Lua.";
+    }
+
     internal readonly record struct Result(string Failure, string Notice)
     {
         internal bool Blocked => Failure.Length != 0;
@@ -151,8 +162,8 @@ internal static class PluginSecurity
             try
             {
                 var toml = new UTF8Encoding(false, true).GetString(ReadLimited(config, 65536));
-                if (!PersonalProfile(toml))
-                    notes.Add("Pengaturan BetterSteamTools berbeda. Periksa donasi, pembaruan otomatis dan jalur Lua.");
+                string risk = ConfigurationRisk(toml);
+                if (risk.Length != 0) notes.Add(risk);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
             {

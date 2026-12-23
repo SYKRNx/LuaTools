@@ -13,6 +13,19 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Explicit local deployment action. Only tighten permissions, never unlock from command-line input.
+        if (args is ["--guard-lock"])
+        {
+            try
+            {
+                if (Services.SteamService.IsSteamRunning()) throw new IOException("Steam masih terbuka.");
+                Services.LocalProtection.Set(Services.LocalProtection.Home, true, Services.SteamService.IsSteamRunning);
+                Console.WriteLine("Locked");
+            }
+            catch (Exception e) { Console.Error.WriteLine(e.Message); Environment.ExitCode = 3; }
+            return;
+        }
+
         // Read-only diagnostics. No protocol registration, network, install or Steam launch.
         if (args is ["--guard-check"])
         {
