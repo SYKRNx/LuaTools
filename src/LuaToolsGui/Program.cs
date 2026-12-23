@@ -13,6 +13,16 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Read-only diagnostics. No protocol registration, network, install or Steam launch.
+        if (args is ["--guard-check"])
+        {
+            var settings = new Services.SettingsService(new Services.AppSettings());
+            var result = new Services.SteamService(settings).InspectSecurity();
+            Console.WriteLine(result.Summary.Length == 0 ? "OK" : result.Summary);
+            Environment.ExitCode = result.Blocked ? 2 : result.Notice.Length == 0 ? 0 : 1;
+            return;
+        }
+
         // MUST run before any WPF/UI work: handles Velopack install/update hooks,
         // then no-ops on a normal launch.
         VelopackApp.Build().Run();

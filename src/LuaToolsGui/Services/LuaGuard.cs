@@ -82,11 +82,20 @@ internal static class LuaGuard
         if (directory is null) return "Lokasi Steam tidak ditemukan.";
         try
         {
+            var config = Path.GetDirectoryName(directory);
+            if ((config != null && File.GetAttributes(config).HasFlag(FileAttributes.ReparsePoint))
+                || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                return "Folder Lua merupakan tautan. Periksa lokasi aslinya.";
             int failed = 0;
             string? first = null;
             foreach (string path in Directory.EnumerateFiles(directory, "*.lua"))
             {
-                try { Read(path); }
+                try
+                {
+                    if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                        throw Block("Tautan file tidak diizinkan.");
+                    Read(path);
+                }
                 catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
                 {
                     failed++;
@@ -96,6 +105,7 @@ internal static class LuaGuard
             return failed == 0 ? null : $"{failed} file Lua lama perlu ditinjau, termasuk {first}. File ini tetap berada di folder Steam dan dapat dimuat oleh Steam.";
         }
         catch (DirectoryNotFoundException) { return null; }
+        catch (FileNotFoundException) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { return "Folder Lua tidak dapat dibaca. Pemeriksaan file lama tidak selesai."; }
     }

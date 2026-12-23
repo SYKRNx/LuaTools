@@ -28,8 +28,7 @@ public partial class ModeCardViewModel(UnlockerMode mode, string title, string d
     /// </summary>
     public bool ShowActionButton => !(Mode == UnlockerMode.Custom && IsActive);
 
-    /// <summary>Our own fork is the steer-here option.</summary>
-    public bool IsRecommended => Mode == UnlockerMode.Bst;
+    public bool IsRecommended => false;
 
     /// <summary>OST is the nightly channel, so it carries the amber warning.</summary>
     public bool IsExperimental => Mode == UnlockerMode.Ost;

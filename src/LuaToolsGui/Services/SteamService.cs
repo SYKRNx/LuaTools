@@ -102,9 +102,36 @@ public class SteamService(SettingsService settings)
     public string? LegacyDepotCacheDir =>
         EffectivePath is { } p ? Path.Combine(p, "config", "depotcache") : null;
 
-    /// <summary>Open a store/steam URL or file path with the shell (browser, Steam client, Explorer).</summary>
-    public static void OpenUrl(string url) =>
+    internal PluginSecurity.Result InspectSecurity()
+    {
+        try { return InspectSecurity(EffectivePath); }
+        catch { return new("Lokasi Steam tidak dapat diperiksa.", ""); }
+    }
+
+    private PluginSecurity.Result InspectSecurity(string? root)
+    {
+        try
+        {
+            var plugin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "LuaToolsGui", "plugin");
+            return PluginSecurity.Review(root, plugin, string.Equals(settings.SelectedMode,
+                "Bst", StringComparison.OrdinalIgnoreCase), PluginSecurity.RegisteredHandler());
+        }
+        catch { return new("Pemeriksaan keamanan tidak selesai.", ""); }
+    }
+
+    public void OpenSteamPage(string url)
+    {
+        if (InspectSecurity().Blocked) return;
         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    }
+
+    /// <summary>Only web links are allowed from external content.</summary>
+    public static void OpenUrl(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http")
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+    }
 
     /// <summary>Open Explorer with the given file selected.</summary>
     public static void RevealInExplorer(string filePath) =>
@@ -175,11 +202,11 @@ public class SteamService(SettingsService settings)
         string? path = EffectivePath;
         if (path is null) return false;
         string exe = SteamExePathFor(path);
-        if (!File.Exists(exe)) return false;
+        if (!File.Exists(exe) || InspectSecurity(path).Blocked) return false;
 
         try
         {
-            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = path });
             return true;
         }
         catch { return false; }
@@ -191,6 +218,7 @@ public class SteamService(SettingsService settings)
     /// </summary>
     public bool RestartSteam()
     {
+        if (InspectSecurity().Blocked) return false;
         StopSteam();
         return StartSteam();
     }

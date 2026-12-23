@@ -1,4 +1,6 @@
 ﻿using System.Windows;
+using Microsoft.Extensions.DependencyInjection;
+using LuaToolsGui.Services.Downloads;
 using LuaToolsGui.Services;
 using LuaToolsGui.ViewModels;
 using LuaToolsGui.Views;
@@ -22,26 +24,50 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         InitializeTrayIcon();
         Closing += OnWindowClosing;
-        MonitorPlugins((SteamService)services.GetService(typeof(SteamService))!);
+        MonitorSteam(services);
+        MonitorPlugins(services.GetRequiredService<SteamService>());
 
         Loaded += async (_, _) =>
         {
             RootNavigation.Navigate(typeof(HomeView));
-            var steam = (SteamService)services.GetService(typeof(SteamService))!;
-            var report = await Task.Run(() => LuaGuard.CheckFolder(steam.StPlugInDir));
-            if (report is not null && IsVisible)
-                System.Windows.MessageBox.Show(this, report, "Pemeriksaan Lua",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
             try { await viewModel.InitializeAsync(); }
             catch { /* auth restore failed (e.g. offline). UI still loads as guest */ }
         };
     }
 
+    // Start in the constructor: tray-only launches never raise Loaded.
+    private void MonitorSteam(IServiceProvider services)
+    {
+        var session = new SteamSession();
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        void Check(object? sender, EventArgs args)
+        {
+            bool? running;
+            try { running = SteamService.IsSteamRunning(); }
+            catch { running = null; }
+            bool busy = session.SeenSteam && running == false &&
+                (services.GetRequiredService<DownloadQueue>().Items.Any(x => x.IsRunning)
+                || services.GetRequiredService<OnboardingViewModel>().IsBusy
+                || services.GetRequiredService<ModeViewModel>().IsBusy
+                || services.GetRequiredService<PluginViewModel>().IsBusy);
+            int? seconds = session.Observe(running, Environment.TickCount64, busy);
+            if (seconds == null && ExitNotice.Visibility == Visibility.Collapsed) return;
+            ExitNotice.Visibility = seconds is null ? Visibility.Collapsed : Visibility.Visible;
+            ExitNotice.Text = seconds is null ? "" :
+                $"Steam sudah keluar. LuaTools akan menutup dalam {seconds} detik. File tetap tersimpan.";
+            if (seconds != 0) return;
+            timer.Stop();
+            ExitApp(); // bypass MinimizeToTray and session tray lock without killing processes
+        }
+        Closed += (_, _) => timer.Stop();
+        timer.Tick += Check;
+        timer.Start();
+        Check(null, EventArgs.Empty);
+    }
+
     private void MonitorPlugins(SteamService steam)
     {
-        var plugin = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "LuaToolsGui", "plugin");
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         bool busy = false, closed = false;
         async void Check(object? sender, EventArgs args)
         {
@@ -49,18 +75,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             busy = true;
             try
             {
-                string message;
-                try
-                {
-                    message = await Task.Run(() => PluginSecurity.Inspect(steam.EffectivePath, plugin,
-                        string.Equals(_settings.SelectedMode, "Bst", StringComparison.OrdinalIgnoreCase)));
-                }
-                catch { message = "Pemeriksaan keamanan plugin gagal. Periksa folder Steam."; }
-                if (closed || SecurityWarning.Text == message) return;
+                var result = await Task.Run(steam.InspectSecurity);
+                if (closed) return;
+                string message = result.Summary;
+                if (SecurityWarning.Text == message) return;
                 SecurityWarning.Text = message;
+                SecurityBanner.Background = new System.Windows.Media.SolidColorBrush(
+                    result.Blocked ? System.Windows.Media.Color.FromRgb(134, 45, 18)
+                                   : System.Windows.Media.Color.FromRgb(104, 74, 12));
                 SecurityBanner.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 if (message.Length > 0 && !IsVisible)
-                    _trayIcon?.ShowBalloonTip(8000, "Keamanan LuaTools", message, System.Windows.Forms.ToolTipIcon.Warning);
+                    _trayIcon?.ShowBalloonTip(8000, "LuaTools Personal Guard", message, System.Windows.Forms.ToolTipIcon.Warning);
             }
             finally { busy = false; }
         }

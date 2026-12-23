@@ -1,13 +1,12 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using LuaToolsGui.Models;
 using LuaToolsGui.Services;
 
 namespace LuaToolsGui.ViewModels;
 
 /// <summary>
 /// First-run welcome overlay. Shown once (gated by <see cref="CacheService.OnboardingComplete"/>) over the
-/// whole app: offers Discord sign-in, "apply recommended settings" (BetterSteamTools + FastFetch) and
+/// whole app: offers Discord sign-in, optional FastFetch and
 /// "install the plugin", then applies the chosen actions on "Let's go!" and dismisses.
 /// </summary>
 public partial class OnboardingViewModel : ObservableObject
@@ -15,19 +14,15 @@ public partial class OnboardingViewModel : ObservableObject
     private readonly AuthService _auth;
     private readonly CacheService _cache;
     private readonly SettingsService _settings;
-    private readonly UnlockerService _unlocker;
-    private readonly SteamService _steam;
     private readonly PluginInstallerService _installer;
     private readonly ToastService _toast;
 
     public OnboardingViewModel(AuthService auth, CacheService cache, SettingsService settings,
-        UnlockerService unlocker, SteamService steam, PluginInstallerService installer, ToastService toast)
+        PluginInstallerService installer, ToastService toast)
     {
         _auth = auth;
         _cache = cache;
         _settings = settings;
-        _unlocker = unlocker;
-        _steam = steam;
         _installer = installer;
         _toast = toast;
         _auth.AuthStateChanged += () => IsSignedIn = _auth.IsSignedIn;
@@ -48,9 +43,9 @@ public partial class OnboardingViewModel : ObservableObject
 
     [ObservableProperty] private bool _isSigningIn;
 
-    // The two yes/no choices: both default to "yes".
-    [ObservableProperty] private bool _applyRecommended = true;
-    [ObservableProperty] private bool _installPlugin = true;
+    // Neither extra feature is installed by default.
+    [ObservableProperty] private bool _applyRecommended;
+    [ObservableProperty] private bool _installPlugin;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(NotBusy))]
@@ -102,19 +97,7 @@ public partial class OnboardingViewModel : ObservableObject
         _toast.Show(Resources.Strings.Onboarding_Title, Resources.Strings.Onboarding_Applying);
         try
         {
-            // Close Steam ONCE up front so both installs run against a stopped Steam, then relaunch it once
-            // at the end. Avoids the double restart of letting each installer manage Steam separately.
-            // (The plugin installer only relaunches Steam if it was up when it ran; since we pre-stopped it,
-            // it won't, and our StartSteam below is the single relaunch.)
-            await Task.Run(_steam.StopSteam);
-
-            if (applyRecommended)
-            {
-                _settings.FastFetch = true;
-                var result = await _unlocker.InstallAsync(UnlockerMode.Bst); // the Recommended mode
-                if (!result.Success)
-                    _toast.Show(Resources.Strings.Onboarding_Title, result.Error ?? "", error: true);
-            }
+            if (applyRecommended) _settings.FastFetch = true;
 
             if (installPlugin)
             {
@@ -122,8 +105,6 @@ public partial class OnboardingViewModel : ObservableObject
                 if (!ok)
                     _toast.Show(Resources.Strings.Onboarding_Title, error ?? "", error: true);
             }
-
-            await Task.Run(_steam.StartSteam);
         }
         catch (Exception ex)
         {

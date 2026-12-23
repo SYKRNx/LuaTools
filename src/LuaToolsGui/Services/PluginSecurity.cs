@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32;
 
 namespace LuaToolsGui.Services;
 
@@ -43,6 +44,8 @@ internal static class PluginSecurity
     // additional settings get a warning, never an automatic edit to the TOML.
     internal static bool PersonalProfile(string text)
     {
+        text = text.Replace("\r\n", "\n");
+        if (text.Contains('\r') || text.Contains('\0') || text.StartsWith("\uFEFF\uFEFF", StringComparison.Ordinal)) return false;
         var sections = new HashSet<string>();
         var values = new HashSet<string>();
         string section = "";
@@ -66,6 +69,58 @@ internal static class PluginSecurity
             else if (section == "" || key != "enabled" || value != "false") return false;
         }
         return values.Contains("[donate]") && values.Contains("[update]") && values.SetEquals(sections);
+    }
+
+    internal readonly record struct Result(string Failure, string Notice)
+    {
+        internal bool Blocked => Failure.Length != 0;
+        internal string Summary => Blocked ? "Peluncuran Steam dari LuaTools ditahan. " + Failure : Notice;
+    }
+
+    internal static Result Review(string? steam, string plugin, bool bstSelected, string? handler)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(steam) || !Directory.Exists(steam))
+                return new("Folder Steam tidak terjangkau.", "");
+            var root = Path.GetFullPath(steam);
+            var names = new HashSet<string>(
+                Directory.EnumerateFileSystemEntries(root).Select(f => Path.GetFileName(f)),
+                StringComparer.OrdinalIgnoreCase);
+            bool dllPresent = Bst.Keys.Any(names.Contains);
+            string InRoot(string name) => Path.Combine(root, name);
+            foreach (var name in Bst.Keys.Concat(new[] { "winmm.dll", "winmm_real.dll", "opensteamtool.toml" }))
+            {
+                if (names.Contains(name) && (File.GetAttributes(InRoot(name)) &
+                    (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    return new($"Periksa lokasi {name}.", "");
+            }
+            if (names.Contains("cloud_redirect.dll"))
+                return new("DLL tambahan cloud_redirect.dll belum diverifikasi.", "");
+            var errors = new List<string>();
+            var integrity = Inspect(root, plugin, bstSelected || dllPresent);
+            if (integrity.Length != 0) errors.Add(integrity);
+            var lua = LuaGuard.CheckFolder(Path.Combine(root, "config", "stplug-in"));
+            if (lua != null) errors.Add(lua);
+            var notice = new List<string>();
+            if (dllPresent)
+                notice.Add("DLL pihak ketiga terdeteksi di folder Steam. Mode Custom tidak menonaktifkan DLL.");
+            if (!string.IsNullOrWhiteSpace(handler))
+            {
+                string expected = "rundll32.exe \"" + InRoot("OpenSteamTool.dll") + "\",TokeerUri \"%1\"";
+                if (!dllPresent || !string.Equals(expected, handler, StringComparison.OrdinalIgnoreCase))
+                    errors.Add("Tujuan tautan bst:// tidak sesuai.");
+                else notice.Add("Tautan bst:// terdaftar di Windows.");
+            }
+            return new(string.Join(" ", errors), string.Join(" ", notice));
+        }
+        catch (Exception) { return new("Pemeriksaan file tidak selesai.", ""); }
+    }
+
+    internal static string? RegisteredHandler()
+    {
+        using var key = Registry.ClassesRoot.OpenSubKey(@"bst\shell\open\command");
+        return key?.GetValue("") as string;
     }
 
     internal static string Inspect(string? steam, string plugin, bool bstSelected)

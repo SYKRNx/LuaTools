@@ -354,12 +354,12 @@ public partial class ManageViewModel : PagedListViewModel<LuaTileViewModel>
     private void EditLaunchOptions(LuaTileViewModel tile) => OpenLaunchOptions?.Invoke(tile.AppId, tile.Name);
 
     [RelayCommand]
-    private static void OpenStorePage(LuaTileViewModel tile) =>
-        SteamService.OpenUrl($"steam://store/{tile.AppId}");
+    private void OpenStorePage(LuaTileViewModel tile) =>
+        _steam.OpenSteamPage($"steam://store/{tile.AppId}");
 
     [RelayCommand]
-    private static void OpenInSteam(LuaTileViewModel tile) =>
-        SteamService.OpenUrl($"steam://nav/games/details/{tile.AppId}");
+    private void OpenInSteam(LuaTileViewModel tile) =>
+        _steam.OpenSteamPage($"steam://nav/games/details/{tile.AppId}");
 
     [RelayCommand]
     private static void RevealFile(LuaTileViewModel tile) =>
